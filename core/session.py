@@ -1,6 +1,9 @@
+import logging
 import time
 
 from PyQt6.QtCore import QThread, pyqtSignal
+
+log = logging.getLogger(__name__)
 
 from core.android.adb import ADB
 from core.android.collectors.battery import BatteryCollector
@@ -52,15 +55,27 @@ class PerfSession(QThread):
             "battery": BatteryCollector(adb),
         }
 
+        fps_source = None
+
         while self._running:
             t0       = time.time()
             snapshot = {"ts": t0}
 
-            for col in collectors.values():
+            for name, col in collectors.items():
                 try:
                     snapshot.update(col.collect())
                 except Exception:
-                    pass    # single collector failure is non-fatal
+                    # single collector failure is non-fatal, but never silent
+                    log.exception("collector %s failed", name)
+
+            # Surface which FPS backend is in use so a wrong/missing layer is
+            # visible in the status bar instead of showing up as a silent 0.
+            src = collectors["fps"].source
+            if src != fps_source:
+                fps_source = src
+                self.status_changed.emit(
+                    f"Monitoring  {self.package}  (PID {pid})  [fps: {src}]"
+                )
 
             self.data_updated.emit(snapshot)
 

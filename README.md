@@ -79,8 +79,8 @@ python main.py
 
 | 指标 | 采集方式 | 需要 Root |
 |------|----------|----------|
-| FPS | `dumpsys gfxinfo framestats`，解析 IntendedVsync 时间戳 | 否 |
-| Jank 帧数 | 同上，帧间隔 > 2× vsync 周期判定为 Jank | 否 |
+| FPS | 优先 `dumpsys SurfaceFlinger --latency <layer>`，按 App 自己的 Surface 层统计每帧 present 时间戳（游戏 / SurfaceView 唯一可用的路径）；找不到层时退回 `dumpsys gfxinfo framestats`（HWUI 应用） | 否 |
+| Jank 帧数 | 同上，帧间隔 > 2× 屏幕刷新周期判定为 Jank | 否 |
 | CPU App | `/proc/stat` + `/proc/<pid>/stat` 两次采样差值 | 否 |
 | CPU System | `/proc/stat` 全局两次采样差值 | 否 |
 | Memory (PSS) | `dumpsys meminfo`，含 Java/Native/Graphics 分项 | 否 |
