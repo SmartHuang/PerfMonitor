@@ -30,15 +30,16 @@ class BatteryCollector:
             "battery_current_ma": None,
         }
 
-        m = re.search(r"level:\s*(\d+)", raw)
+        m = re.search(r"^\s*level:\s*(\d+)", raw, re.MULTILINE)
         if m:
             result["battery_level"] = int(m.group(1))
 
-        m = re.search(r"temperature:\s*(\d+)", raw)
+        m = re.search(r"^\s*temperature:\s*(\d+)", raw, re.MULTILINE)
         if m:
             result["battery_temp"] = int(m.group(1)) / 10.0   # 0.1 °C → °C
 
-        m = re.search(r"voltage:\s*(\d+)", raw)
+        # 限定行首，避免误匹配“Max charging voltage”。
+        m = re.search(r"^\s*voltage:\s*(\d+)", raw, re.MULTILINE)
         if m:
             result["battery_voltage_mv"] = int(m.group(1))
 
