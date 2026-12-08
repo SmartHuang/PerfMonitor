@@ -1,5 +1,12 @@
 import subprocess
+import sys
 from typing import Optional
+
+_SUBPROCESS_KWARGS = (
+    {"creationflags": subprocess.CREATE_NO_WINDOW}
+    if sys.platform == "win32"
+    else {}
+)
 
 
 class ADB:
@@ -11,7 +18,8 @@ class ADB:
         try:
             result = subprocess.run(
                 self._base + ["shell", cmd],
-                capture_output=True, text=True, timeout=timeout
+                capture_output=True, text=True, timeout=timeout,
+                **_SUBPROCESS_KWARGS,
             )
             return result.stdout.strip()
         except subprocess.TimeoutExpired:

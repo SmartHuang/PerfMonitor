@@ -29,18 +29,19 @@ adb version
 
 ```bash
 # 1. 进入项目目录
-cd D:\PerfMonitor
+cd D:\GitHub\PerfMonitor
 
 # 2. 安装 Python 依赖
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 
 # 3. 连接 Android 设备（USB），首次连接需在手机上点击「允许 USB 调试」
 
 # 4. 验证设备已识别
 adb devices
 
-# 5. 启动工具
-python main.py
+# 5. 双击 启动PerfMonitor.bat，或命令行启动：
+启动PerfMonitor.bat
+# 也可直接执行：python main.py
 ```
 
 ---
@@ -110,6 +111,7 @@ python main.py
 
 ```
 PerfMonitor/
+├── 启动PerfMonitor.bat               # Windows 双击启动入口
 ├── main.py                          # 入口
 ├── requirements.txt
 ├── core/
