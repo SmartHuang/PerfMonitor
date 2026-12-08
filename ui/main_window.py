@@ -52,7 +52,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PerfMonitor  –  Android Performance Tool")
-        self.setMinimumSize(960, 820)
+        self.setMinimumSize(980, 860)
 
         self._session:    PerfSession | None    = None
         self._db_session: RecordingSession | None = None

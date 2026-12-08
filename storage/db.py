@@ -4,9 +4,20 @@ from pathlib import Path
 
 _DB_PATH = Path.home() / ".perfmonitor" / "data.db"
 
+_EXTRA_METRICS_COLUMNS: list[tuple[str, str]] = [
+    ("cpu_top_thread_pct", "REAL"),
+    ("cpu_top_thread_name", "TEXT"),
+    ("cpu_main_pct", "REAL"),
+    ("cpu_render_pct", "REAL"),
+    ("cpu_big_freq_pct", "REAL"),
+    ("gpu_freq_mhz", "REAL"),
+    ("gpu_freq_pct", "REAL"),
+    ("bottleneck", "TEXT"),
+]
+
 
 def _connect() -> sqlite3.Connection:
-    _DB_PATH.parent.mkdir(exist_ok=True)
+    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(_DB_PATH))
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS sessions (
@@ -36,6 +47,14 @@ def _connect() -> sqlite3.Connection:
             battery_current_ma  REAL
         );
     """)
+
+    existing_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(metrics)").fetchall()
+    }
+    for col_name, col_type in _EXTRA_METRICS_COLUMNS:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE metrics ADD COLUMN {col_name} {col_type}")
+
     conn.commit()
     return conn
 
@@ -56,8 +75,11 @@ class RecordingSession:
                 session_id, ts, fps, jank_count, avg_frame_ms,
                 cpu_app, cpu_system,
                 mem_pss_kb, mem_java_kb, mem_native_kb, mem_graphics_kb,
-                gpu_usage, battery_level, battery_temp, battery_current_ma
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                gpu_usage, battery_level, battery_temp, battery_current_ma,
+                cpu_top_thread_pct, cpu_top_thread_name,
+                cpu_main_pct, cpu_render_pct, cpu_big_freq_pct,
+                gpu_freq_mhz, gpu_freq_pct, bottleneck
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
             self._id,
             snap.get("ts", 0),
@@ -74,6 +96,14 @@ class RecordingSession:
             snap.get("battery_level", 0),
             snap.get("battery_temp", 0),
             snap.get("battery_current_ma"),
+            snap.get("cpu_top_thread_pct", -1),
+            snap.get("cpu_top_thread_name", ""),
+            snap.get("cpu_main_pct", -1),
+            snap.get("cpu_render_pct", -1),
+            snap.get("cpu_big_freq_pct", -1),
+            snap.get("gpu_freq_mhz", -1),
+            snap.get("gpu_freq_pct", -1),
+            snap.get("bottleneck_code", ""),
         ))
         self._conn.commit()
 

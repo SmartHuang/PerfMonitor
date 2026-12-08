@@ -11,6 +11,7 @@ from core.android.collectors.cpu import CPUCollector
 from core.android.collectors.fps import FPSCollector
 from core.android.collectors.gpu import GPUCollector
 from core.android.collectors.memory import MemoryCollector
+from core.bottleneck import BottleneckAnalyzer
 
 
 class PerfSession(QThread):
@@ -55,7 +56,9 @@ class PerfSession(QThread):
             "battery": BatteryCollector(adb),
         }
 
+        analyzer = BottleneckAnalyzer()
         fps_source = None
+        gpu_source = None
 
         while self._running:
             t0       = time.time()
@@ -68,13 +71,19 @@ class PerfSession(QThread):
                     # single collector failure is non-fatal, but never silent
                     log.exception("collector %s failed", name)
 
-            # Surface which FPS backend is in use so a wrong/missing layer is
-            # visible in the status bar instead of showing up as a silent 0.
+            snapshot.update(analyzer.update(snapshot))
+
+            # Surface which FPS/GPU backends are in use so a wrong/missing
+            # source is visible in the status bar instead of a silent 0 / N/A.
             src = collectors["fps"].source
-            if src != fps_source:
+            gsrc = collectors["gpu"].source
+            snapshot["fps_source"] = src
+            snapshot["gpu_source"] = gsrc
+            if src != fps_source or gsrc != gpu_source:
                 fps_source = src
+                gpu_source = gsrc
                 self.status_changed.emit(
-                    f"Monitoring  {self.package}  (PID {pid})  [fps: {src}]"
+                    f"Monitoring  {self.package}  (PID {pid})  [fps: {src} | gpu: {gsrc}]"
                 )
 
             self.data_updated.emit(snapshot)

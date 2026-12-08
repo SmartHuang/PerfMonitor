@@ -23,7 +23,9 @@ def list_android_devices() -> list[AndroidDevice]:
     try:
         result = subprocess.run(
             ["adb", "devices", "-l"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+            timeout=5,
             **_SUBPROCESS_KWARGS,
         )
     except FileNotFoundError:
@@ -47,13 +49,17 @@ def list_android_devices() -> list[AndroidDevice]:
         try:
             model = subprocess.run(
                 ["adb", "-s", serial, "shell", "getprop", "ro.product.model"],
-                capture_output=True, text=True, timeout=3,
+                capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
+                timeout=3,
                 **_SUBPROCESS_KWARGS,
             ).stdout.strip()
 
             android_ver = subprocess.run(
                 ["adb", "-s", serial, "shell", "getprop", "ro.build.version.release"],
-                capture_output=True, text=True, timeout=3,
+                capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
+                timeout=3,
                 **_SUBPROCESS_KWARGS,
             ).stdout.strip()
 

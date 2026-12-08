@@ -18,7 +18,9 @@ class ADB:
         try:
             result = subprocess.run(
                 self._base + ["shell", cmd],
-                capture_output=True, text=True, timeout=timeout,
+                capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
+                timeout=timeout,
                 **_SUBPROCESS_KWARGS,
             )
             return result.stdout.strip()
@@ -26,6 +28,19 @@ class ADB:
             return ""
         except Exception:
             return ""
+
+    def push(self, local_path: str, remote_path: str, timeout: int = 15) -> bool:
+        try:
+            result = subprocess.run(
+                self._base + ["push", local_path, remote_path],
+                capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
+                timeout=timeout,
+                **_SUBPROCESS_KWARGS,
+            )
+            return result.returncode == 0
+        except Exception:
+            return False
 
     def get_pid(self, package: str) -> Optional[int]:
         out = self.shell(f"pidof {package}")

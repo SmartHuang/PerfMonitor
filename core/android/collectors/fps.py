@@ -1,3 +1,4 @@
+from statistics import median
 import re
 from typing import Optional
 
@@ -47,9 +48,14 @@ class FPSCollector:
         if self._use_framestats:
             result = self._framestats()
             if result is not None:
+                result.setdefault("refresh_hz", round(1e9 / self._refresh_ns, 1))
+                result.setdefault("gpu_ready_margin_ms", -1.0)
                 return result
             self._use_framestats = False
-        return self._simple()
+        result = self._simple()
+        result.setdefault("refresh_hz", round(1e9 / self._refresh_ns, 1))
+        result.setdefault("gpu_ready_margin_ms", -1.0)
+        return result
 
     @property
     def source(self) -> str:
@@ -78,7 +84,7 @@ class FPSCollector:
         raw = self.adb.shell(
             f'dumpsys SurfaceFlinger --latency "{self._layer}"', timeout=6
         )
-        parsed = parse_latency(raw)
+        parsed = parse_latency_records(raw)
         if parsed is None or not parsed[1]:
             # Not a latency dump, or a dump with no presented frames: either
             # the layer was destroyed (scene switch / activity recreate) or it
@@ -90,23 +96,41 @@ class FPSCollector:
                 self._layer_miss = 0
             if parsed is None:
                 return None
-            return {"fps": 0.0, "jank_count": 0, "avg_frame_ms": 0.0}
+            return {
+                "fps": 0.0,
+                "jank_count": 0,
+                "avg_frame_ms": 0.0,
+                "refresh_hz": round(1e9 / self._refresh_ns, 1),
+                "gpu_ready_margin_ms": -1.0,
+            }
         self._layer_miss = 0
 
-        refresh_ns, present = parsed
+        refresh_ns, records = parsed
         if refresh_ns > 0:
             self._refresh_ns = refresh_ns
 
+        present = [actual for _desired, actual, _ready in records]
         if self._last_present_ns is None:
             # First sample: use whatever history the ring buffer holds.
             window = present
+            new_records = records
         else:
             window = [self._last_present_ns] + [
                 t for t in present if t > self._last_present_ns
             ]
+            new_records = [r for r in records if r[1] > self._last_present_ns]
 
         self._last_present_ns = present[-1]
-        return fps_from_window(window, self._refresh_ns)
+        metrics = fps_from_window(window, self._refresh_ns)
+        metrics["refresh_hz"] = round(1e9 / self._refresh_ns, 1)
+
+        margins = [
+            (actual - ready) / 1e6
+            for _desired, actual, ready in new_records
+            if ready > 0 and ready != _PENDING_TS and 0 <= (actual - ready) < 200_000_000
+        ]
+        metrics["gpu_ready_margin_ms"] = round(median(margins), 2) if margins else -1.0
+        return metrics
 
     # ------------------------------------------------------------------ #
     # gfxinfo framestats (HWUI apps)
@@ -229,15 +253,17 @@ def pick_layer(lines: list[str], package: str) -> Optional[str]:
     return cands[0]
 
 
-def parse_latency(raw: str) -> Optional[tuple[int, list[int]]]:
+def parse_latency_records(
+    raw: str,
+) -> Optional[tuple[int, list[tuple[int, int, int]]]]:
     """
     Parse `dumpsys SurfaceFlinger --latency <layer>` output.
 
       <refresh period ns>
       <desiredPresent> <actualPresent> <frameReady>   × up to 128 frames
 
-    Returns (refresh_ns, sorted unique actualPresent timestamps) or None when
-    the output is not a latency dump (layer gone / unsupported).
+    Returns (refresh_ns, sorted unique (desired_ns, actual_ns, ready_ns) records)
+    keyed by actual_ns, or None when output is not a latency dump.
     """
     if not raw:
         return None
@@ -249,20 +275,40 @@ def parse_latency(raw: str) -> Optional[tuple[int, list[int]]]:
     except ValueError:
         return None
 
-    present: set[int] = set()
+    by_actual: dict[int, tuple[int, int, int]] = {}
     for line in lines[1:]:
         parts = line.split()
         if len(parts) < 3:
             continue
         try:
-            t = int(parts[1])
+            desired = int(parts[0])
+            actual = int(parts[1])
+            ready = int(parts[2])
         except ValueError:
             continue
-        if t <= 0 or t == _PENDING_TS:
+        if actual <= 0 or actual == _PENDING_TS:
             continue
-        present.add(t)
+        by_actual.setdefault(actual, (desired, actual, ready))
 
-    return refresh_ns, sorted(present)
+    records = [by_actual[t] for t in sorted(by_actual)]
+    return refresh_ns, records
+
+
+def parse_latency(raw: str) -> Optional[tuple[int, list[int]]]:
+    """
+    Parse `dumpsys SurfaceFlinger --latency <layer>` output.
+
+      <refresh period ns>
+      <desiredPresent> <actualPresent> <frameReady>   × up to 128 frames
+
+    Returns (refresh_ns, sorted unique actualPresent timestamps) or None when
+    the output is not a latency dump (layer gone / unsupported).
+    """
+    parsed = parse_latency_records(raw)
+    if parsed is None:
+        return None
+    refresh_ns, records = parsed
+    return refresh_ns, [actual for _desired, actual, _ready in records]
 
 
 def fps_from_window(window: list[int], refresh_ns: int) -> dict:
@@ -281,11 +327,10 @@ def fps_from_window(window: list[int], refresh_ns: int) -> dict:
         return {"fps": 0.0, "jank_count": 0, "avg_frame_ms": 0.0}
 
     fps = frames / (duration_ns / 1e9)
-    jank_threshold = refresh_ns * 2.0
-    jank_count = sum(
-        1 for i in range(1, len(window))
-        if (window[i] - window[i - 1]) > jank_threshold
-    )
+    dts = [window[i] - window[i - 1] for i in range(1, len(window))]
+    med_dt = median(dts)
+    jank_threshold = min(max(refresh_ns * 2.0, med_dt * 1.5), 83_333_333.0)
+    jank_count = sum(1 for dt in dts if dt > jank_threshold)
     avg_ms = duration_ns / frames / 1e6
 
     return {
