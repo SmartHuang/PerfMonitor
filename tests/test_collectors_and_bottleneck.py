@@ -25,10 +25,12 @@ from core.android.collectors.fps import (
 )
 from core.android.collectors.gpu import (
     GPUCollector,
+    lookup_nominal_max_mhz,
     parse_freq_mhz,
     parse_gpu_usage,
     parse_kgsl_helper_output,
 )
+from core.android.collectors.memory import MemoryCollector, parse_meminfo
 from core.bottleneck import BottleneckAnalyzer
 import storage.db as db_mod
 
@@ -164,7 +166,7 @@ class TestGPUCollector(unittest.TestCase):
                 return f"{bin_size} /data/local/tmp/pm_kgsl_gpu"
             if "--once" in cmd:
                 return (
-                    "KGSL_OK chip_id=0x6040001 gpu=Adreno640 mode=gmu_xoclk elapsed_ms=250.20 "
+                    "KGSL_OK chip_id=0x9090900 gpu=Adreno999 mode=gmu_xoclk elapsed_ms=250.20 "
                     "usage=41.2 active_mhz=442.8 max_mhz=-1.0 freq_pct=-1.0"
                 )
             return ""
@@ -173,11 +175,144 @@ class TestGPUCollector(unittest.TestCase):
         col = GPUCollector(adb)
         snap = col.collect()
 
-        self.assertEqual(col.source, "kgsl-ioctl (Adreno640)")
+        self.assertEqual(col.source, "kgsl-ioctl (Adreno999)")
         self.assertEqual(snap["gpu_usage"], 41.2)
         self.assertEqual(snap["gpu_freq_mhz"], 442.8)
         self.assertEqual(snap["gpu_max_mhz"], -1.0)
         self.assertEqual(snap["gpu_freq_pct"], -1.0)
+
+    def test_kgsl_helper_nominal_max_freq_adreno640(self):
+        bin_size = (ROOT / "bin" / "android" / "arm64-v8a" / "pm_kgsl_gpu").stat().st_size
+        freqs = [415.0, 415.0, 675.0]
+
+        def handler(cmd: str) -> str:
+            if "_rd()" in cmd:
+                return "DEV|kgsl|arm64-v8a"
+            if "wc -c" in cmd:
+                return f"{bin_size} /data/local/tmp/pm_kgsl_gpu"
+            if "--once" in cmd:
+                mhz = freqs.pop(0) if freqs else 415.0
+                return (
+                    "KGSL_OK chip_id=0x6040001 gpu=Adreno640 mode=gmu_xoclk elapsed_ms=250.20 "
+                    f"usage=75.0 active_mhz={mhz:.1f} max_mhz=-1.0 freq_pct=-1.0"
+                )
+            return ""
+
+        self.assertEqual(lookup_nominal_max_mhz("Adreno 640"), 585.0)
+        self.assertEqual(lookup_nominal_max_mhz("Adreno999"), -1.0)
+
+        adb = _FakeADB(handler)
+        col = GPUCollector(adb)
+        snap1 = col.collect()
+        self.assertEqual(col.source, "kgsl-ioctl (Adreno640)")
+        self.assertEqual(snap1["gpu_max_mhz"], 585.0)
+        self.assertEqual(snap1["gpu_freq_mhz"], 415.0)
+        self.assertEqual(snap1["gpu_freq_pct"], 70.9)
+
+        # Higher clocked Plus variant automatically lifts max MHz above nominal
+        snap2 = col.collect()
+        self.assertEqual(snap2["gpu_max_mhz"], 675.0)
+        self.assertEqual(snap2["gpu_freq_pct"], 100.0)
+
+
+class TestMemoryCollector(unittest.TestCase):
+    _SAMPLE_SUMMARY = """
+Applications Memory Usage (in Kilobytes):
+** MEMINFO in pid 437 [com.demo.game] **
+
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:    10416                          26684
+         Native Heap:    37660                          39224
+               Stack:     2140                           2144
+            Graphics:   127964                         127964
+           TOTAL PSS:   700636            TOTAL RSS:   799868
+"""
+
+    def test_parse_meminfo_summary_and_legacy(self):
+        parsed = parse_meminfo(self._SAMPLE_SUMMARY)
+        self.assertEqual(parsed, {
+            "mem_pss_kb": 700636,
+            "mem_java_kb": 10416,
+            "mem_native_kb": 37660,
+            "mem_graphics_kb": 127964,
+            "mem_stack_kb": 2140,
+        })
+        legacy = parse_meminfo("        TOTAL   451234    380000     12000\n")
+        self.assertEqual(legacy["mem_pss_kb"], 451234)
+
+    def test_local_summary_default(self):
+        adb = _FakeADB(lambda _cmd: self._SAMPLE_SUMMARY)
+        col = MemoryCollector(adb, "com.demo.game")
+
+        s1 = col.collect()
+        s2 = col.collect()
+        self.assertEqual(col.source, "meminfo-local")
+        self.assertEqual(adb.calls, [
+            "dumpsys meminfo -s --local com.demo.game",
+            "dumpsys meminfo -s --local com.demo.game",
+        ])
+        self.assertEqual(s1["mem_pss_kb"], 700636)
+        self.assertEqual(s2["mem_graphics_kb"], 127964)
+
+    def test_fallback_to_local_and_throttled_remote(self):
+        # Fallback to plain --local when -s --local is unsupported
+        def local_only(cmd: str) -> str:
+            if "-s --local" in cmd:
+                return "Unknown option: -s"
+            if "--local" in cmd:
+                return self._SAMPLE_SUMMARY
+            return ""
+
+        adb_local = _FakeADB(local_only)
+        col_local = MemoryCollector(adb_local, "com.demo.game")
+        r1 = col_local.collect()
+        r2 = col_local.collect()
+        self.assertEqual(col_local.source, "meminfo-local")
+        self.assertEqual(r1["mem_pss_kb"], 700636)
+        self.assertEqual(r2["mem_pss_kb"], 700636)
+        self.assertEqual(adb_local.calls, [
+            "dumpsys meminfo -s --local com.demo.game",
+            "dumpsys meminfo --local com.demo.game",
+            "dumpsys meminfo --local com.demo.game",
+        ])
+
+        # Fallback to throttled remote (every 5 ticks) when --local is unsupported
+        remote_calls = {"n": 0}
+
+        def remote_only(cmd: str) -> str:
+            if "--local" in cmd:
+                return "Unknown option: --local"
+            remote_calls["n"] += 1
+            pss = 500000 if remote_calls["n"] == 1 else 512000
+            return f"           TOTAL PSS:   {pss}\n            Graphics:   100000\n"
+
+        adb_rem = _FakeADB(remote_only)
+        col_rem = MemoryCollector(adb_rem, "com.demo.game")
+        vals = [col_rem.collect()["mem_pss_kb"] for _ in range(6)]
+        self.assertEqual(col_rem.source, "meminfo-remote(5s)")
+        self.assertEqual(vals, [500000, 500000, 500000, 500000, 500000, 512000])
+        self.assertEqual(len(adb_rem.calls), 4)
+
+    def test_no_process_found_does_not_downgrade(self):
+        responses = [
+            "No process found for: com.demo.game",
+            self._SAMPLE_SUMMARY,
+        ]
+        adb = _FakeADB(lambda _cmd: responses.pop(0))
+        col = MemoryCollector(adb, "com.demo.game")
+
+        miss = col.collect()
+        self.assertEqual(miss["mem_pss_kb"], 0)
+        self.assertEqual(len(adb.calls), 1)
+        self.assertFalse(col._probed)
+        self.assertEqual(col._mode, "local_summary")
+
+        hit = col.collect()
+        self.assertTrue(col._probed)
+        self.assertEqual(col.source, "meminfo-local")
+        self.assertEqual(hit["mem_pss_kb"], 700636)
 
 
 class TestCPUCollector(unittest.TestCase):
@@ -308,6 +443,31 @@ class TestFPSCollector(unittest.TestCase):
         hitched = fps_from_window(hitch_win, refresh_ns)
         self.assertEqual(hitched["jank_count"], 1)
 
+    def test_adaptive_jank_90hz_45fps_phase_slip_vs_real_hitch(self):
+        # 90 Hz (~11.11ms); targetFrameRate=45 (~22.22ms = 2 vsyncs) with
+        # paired 3-vsync + 1-vsync phase slip (33.48ms + 11.15ms) -> 0 janks
+        refresh_ns = 11_111_111
+        dts = [22_222_222] * 30
+        dts[8] = 33_480_000
+        dts[9] = 11_150_000
+        dts[18] = 33_480_000
+        dts[19] = 11_150_000
+        win = [1_000_000_000]
+        for dt in dts:
+            win.append(win[-1] + dt)
+        res = fps_from_window(win, refresh_ns)
+        self.assertAlmostEqual(res["fps"], 45.0, delta=0.5)
+        self.assertEqual(res["jank_count"], 0)
+
+        # Adding a true 4-vsync hitch (44.64ms) should be counted as 1 jank
+        dts_hitch = list(dts)
+        dts_hitch[24] = 44_640_000
+        win_hitch = [1_000_000_000]
+        for dt in dts_hitch:
+            win_hitch.append(win_hitch[-1] + dt)
+        res_hitch = fps_from_window(win_hitch, refresh_ns)
+        self.assertEqual(res_hitch["jank_count"], 1)
+
 
 class TestBottleneckAnalyzer(unittest.TestCase):
     def test_verdict_categories(self):
@@ -390,20 +550,82 @@ class TestBottleneckAnalyzer(unittest.TestCase):
         self.assertTrue(r["thermal_throttled"])
         self.assertIn("温控降频", r["bottleneck_reason"])
 
-        # Uncapped Pixel 4 XL Session 14 case (~43.5fps, UnityMain 40%, GPU 77% @ 414MHz, unknown max) -> GPU
+        # 1) 90Hz capped at 45fps with mid-clock power-save DVFS (77%@416MHz=71%) -> OK
         a = BottleneckAnalyzer(window_size=1)
         r = a.update({
-            "fps": 43.5,
+            "fps": 44.2,
+            "refresh_hz": 90.0,
+            "jank_count": 0,
+            "cpu_main_pct": 36.0,
+            "cpu_render_pct": 16.5,
+            "gpu_usage": 77.0,
+            "gpu_freq_mhz": 416.0,
+            "gpu_freq_pct": 71.1,
+            "battery_temp": 29.0,
+        })
+        self.assertEqual(r["bottleneck_code"], "OK")
+
+        # 2) 90Hz slight dip (42.5fps) while DVFS still stays in mid-clock power-save and cool -> OK
+        a = BottleneckAnalyzer(window_size=1)
+        r = a.update({
+            "fps": 42.5,
             "refresh_hz": 90.0,
             "jank_count": 1,
-            "cpu_main_pct": 40.1,
-            "cpu_render_pct": 16.9,
-            "gpu_usage": 77.2,
-            "gpu_freq_mhz": 414.5,
+            "cpu_main_pct": 36.0,
+            "cpu_render_pct": 16.5,
+            "gpu_usage": 77.0,
+            "gpu_freq_mhz": 416.0,
+            "gpu_freq_pct": 71.1,
+            "battery_temp": 29.0,
+        })
+        self.assertEqual(r["bottleneck_code"], "OK")
+
+        # 3a) Uncapped high-clock GPU bottleneck (38fps, GPU 78% @ 545MHz = 93.2%) -> GPU
+        a = BottleneckAnalyzer(window_size=1)
+        r = a.update({
+            "fps": 38.0,
+            "refresh_hz": 90.0,
+            "jank_count": 2,
+            "cpu_main_pct": 38.0,
+            "cpu_render_pct": 18.0,
+            "gpu_usage": 78.0,
+            "gpu_freq_mhz": 545.0,
+            "gpu_freq_pct": 93.2,
+        })
+        self.assertEqual(r["bottleneck_code"], "GPU")
+        self.assertIn("545MHz", r["bottleneck_reason"])
+
+        # 3b) Unknown max-clock chip dropping frames at 77% GPU -> GPU
+        a = BottleneckAnalyzer(window_size=1)
+        r = a.update({
+            "fps": 36.0,
+            "refresh_hz": 60.0,
+            "jank_count": 2,
+            "cpu_main_pct": 38.0,
+            "cpu_render_pct": 18.0,
+            "gpu_usage": 77.0,
+            "gpu_freq_mhz": 420.0,
             "gpu_freq_pct": -1.0,
         })
         self.assertEqual(r["bottleneck_code"], "GPU")
-        self.assertIn("414MHz", r["bottleneck_reason"])
+        self.assertIn("420MHz", r["bottleneck_reason"])
+
+        # 4) Thermal-throttled mid-clock saturation (86% @ 345MHz = 59%, 42.5C) -> GPU + thermal_throttled
+        a = BottleneckAnalyzer(window_size=1)
+        r = a.update({
+            "fps": 32.0,
+            "refresh_hz": 90.0,
+            "jank_count": 3,
+            "cpu_main_pct": 35.0,
+            "cpu_render_pct": 16.0,
+            "gpu_usage": 86.0,
+            "gpu_freq_mhz": 345.0,
+            "gpu_freq_pct": 59.0,
+            "battery_temp": 42.5,
+        })
+        self.assertEqual(r["bottleneck_code"], "GPU")
+        self.assertTrue(r["thermal_throttled"])
+        self.assertIn("温控降频", r["bottleneck_reason"])
 
         # Contrast: cleanly locked 60fps with 75% GPU should stay OK
         a = BottleneckAnalyzer(window_size=1)

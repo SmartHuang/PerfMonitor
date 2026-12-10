@@ -329,7 +329,8 @@ def fps_from_window(window: list[int], refresh_ns: int) -> dict:
     fps = frames / (duration_ns / 1e9)
     dts = [window[i] - window[i - 1] for i in range(1, len(window))]
     med_dt = median(dts)
-    jank_threshold = min(max(refresh_ns * 2.0, med_dt * 1.5), 83_333_333.0)
+    # 2 ms tolerance keeps single-vsync phase jitter at fractional caps (e.g. 45 fps on 90 Hz) out of jank counts.
+    jank_threshold = min(max(refresh_ns * 2.0, med_dt * 1.5) + 2_000_000.0, 83_333_333.0)
     jank_count = sum(1 for dt in dts if dt > jank_threshold)
     avg_ms = duration_ns / frames / 1e6
 

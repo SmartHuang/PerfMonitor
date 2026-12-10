@@ -59,6 +59,7 @@ class PerfSession(QThread):
         analyzer = BottleneckAnalyzer()
         fps_source = None
         gpu_source = None
+        mem_source = None
 
         while self._running:
             t0       = time.time()
@@ -73,17 +74,20 @@ class PerfSession(QThread):
 
             snapshot.update(analyzer.update(snapshot))
 
-            # Surface which FPS/GPU backends are in use so a wrong/missing
+            # Surface which FPS/GPU/Mem backends are in use so a wrong/missing
             # source is visible in the status bar instead of a silent 0 / N/A.
             src = collectors["fps"].source
             gsrc = collectors["gpu"].source
+            msrc = collectors["memory"].source
             snapshot["fps_source"] = src
             snapshot["gpu_source"] = gsrc
-            if src != fps_source or gsrc != gpu_source:
+            snapshot["mem_source"] = msrc
+            if src != fps_source or gsrc != gpu_source or msrc != mem_source:
                 fps_source = src
                 gpu_source = gsrc
+                mem_source = msrc
                 self.status_changed.emit(
-                    f"Monitoring  {self.package}  (PID {pid})  [fps: {src} | gpu: {gsrc}]"
+                    f"Monitoring  {self.package}  (PID {pid})  [fps: {src} | gpu: {gsrc} | mem: {msrc}]"
                 )
 
             self.data_updated.emit(snapshot)

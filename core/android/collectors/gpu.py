@@ -57,6 +57,40 @@ _ERROR_MARKERS = ("no such", "permission", "denied", "not found", "inaccessible"
 _REMOTE_KGSL_BIN = "/data/local/tmp/pm_kgsl_gpu"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
+# Conservative nominal peak clocks (non-Plus SKUs) used only when sysfs
+# max_gpuclk is blocked by SELinux; runtime frequencies higher than this
+# automatically raise `_max_freq_mhz`.
+_ADRENO_NOMINAL_MAX_MHZ: dict[str, float] = {
+    "Adreno418": 600.0,
+    "Adreno430": 600.0,
+    "Adreno512": 647.0,
+    "Adreno530": 624.0,
+    "Adreno540": 710.0,
+    "Adreno610": 600.0,
+    "Adreno618": 700.0,
+    "Adreno619": 825.0,
+    "Adreno620": 625.0,
+    "Adreno630": 710.0,
+    "Adreno640": 585.0,
+    "Adreno642": 490.0,
+    "Adreno650": 587.0,
+    "Adreno660": 840.0,
+    "Adreno730": 818.0,
+    "Adreno740": 680.0,
+    "Adreno750": 903.0,
+}
+
+
+def lookup_nominal_max_mhz(gpu_name: str) -> float:
+    """Return conservative nominal peak MHz for common Adreno GPUs, or -1.0 if unknown."""
+    if not gpu_name:
+        return -1.0
+    key = gpu_name.strip()
+    if key in _ADRENO_NOMINAL_MAX_MHZ:
+        return _ADRENO_NOMINAL_MAX_MHZ[key]
+    compact = re.sub(r"\s+", "", key)
+    return _ADRENO_NOMINAL_MAX_MHZ.get(compact, -1.0)
+
 
 def _looks_like_error(raw: str) -> bool:
     if not raw or not raw.strip():
@@ -273,6 +307,10 @@ class GPUCollector:
         self._kgsl_gpu_name = parsed["gpu_name"]
         if parsed["gpu_max_mhz"] > 0:
             self._max_freq_mhz = parsed["gpu_max_mhz"]
+        elif self._max_freq_mhz <= 0:
+            nominal = lookup_nominal_max_mhz(parsed["gpu_name"])
+            if nominal > 0:
+                self._max_freq_mhz = nominal
         return True
 
     def _probe(self):
@@ -357,6 +395,10 @@ class GPUCollector:
             helper_max = parsed["gpu_max_mhz"]
             if helper_max > 0 and helper_max > self._max_freq_mhz:
                 self._max_freq_mhz = helper_max
+            elif self._max_freq_mhz <= 0:
+                nominal = lookup_nominal_max_mhz(parsed["gpu_name"])
+                if nominal > 0:
+                    self._max_freq_mhz = nominal
             if self._max_freq_mhz > 0 and cur_mhz > self._max_freq_mhz:
                 self._max_freq_mhz = cur_mhz
             freq_pct = -1.0

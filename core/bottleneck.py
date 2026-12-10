@@ -77,7 +77,9 @@ class BottleneckAnalyzer:
                 "thermal_throttled": thermal_throttled,
             }
 
-        caps = {30.0, 60.0, 90.0, 120.0, refresh_hz}
+        caps = {30.0, 45.0, 60.0, 90.0, 120.0, refresh_hz}
+        if refresh_hz >= 80.0:
+            caps.add(round(refresh_hz / 2.0, 1))
         cleanly_capped = any(abs(avg_fps - c) <= 1.5 for c in caps) and max_jank <= 1
 
         cpu_main_high = avg_main >= 80.0
@@ -87,19 +89,32 @@ class BottleneckAnalyzer:
 
         cpu_core_cands = [v for v in (avg_main, avg_render, avg_top) if v >= 0]
         best_cpu_core = max(cpu_core_cands) if cpu_core_cands else avg_cpu_app
-        gpu_not_low_clock = (avg_gpu_freq_pct < 0 or avg_gpu_freq_pct >= 55.0)
+        eff_gpu = (
+            (avg_gpu * avg_gpu_freq_pct / 100.0)
+            if (avg_gpu >= 0 and avg_gpu_freq_pct > 0)
+            else -1.0
+        )
+        gpu_clock_loaded = (
+            avg_gpu_freq_pct < 0
+            or avg_gpu_freq_pct >= 80.0
+            or eff_gpu >= 68.0
+            or (thermal_throttled and avg_gpu_freq_pct >= 45.0)
+        )
         gpu_dominant = (
             (not cleanly_capped)
             and (avg_gpu >= 70.0)
-            and gpu_not_low_clock
+            and gpu_clock_loaded
             and (best_cpu_core < 60.0)
             and ((avg_gpu - best_cpu_core) >= 15.0)
         )
         gpu_direct_high = (
-            (avg_gpu >= 82.0 and gpu_not_low_clock)
+            (avg_gpu >= 82.0 and gpu_clock_loaded and not cleanly_capped)
             or (avg_gpu >= 75.0 and avg_gpu_freq_pct >= 90.0 and not cleanly_capped)
             or gpu_dominant
-            or (avg_gpu >= 92.0)
+            or (
+                avg_gpu >= 92.0
+                and (avg_gpu_freq_pct < 0 or avg_gpu_freq_pct >= 70.0 or thermal_throttled)
+            )
         )
 
         code = "OK"
